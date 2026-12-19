@@ -54,21 +54,20 @@ paru -S your-szu-life-git # 直接装源码构建版
 `sha256` 优先读 release 附带的 **`SHA256SUMS`**，其次用 GitHub 记录的 digest，最后才下载现算。
 内置文档技能（docx/pdf/xlsx）依赖 `python-*` 系列，`nodejs` 供 npm 工具使用，两者都写成运行时依赖。
 
-### whisrs-vulkan-bin / whisrs-cuda-bin
+### whisrs-vulkan-bin
 
-`repo/whisrs/` 为 [y0sif/whisrs](https://github.com/y0sif/whisrs) 提供 GPU 后端的预编译包（上游官方 `whisrs-bin` 仅提供 CPU 后端）：
+`repo/whisrs/` 为 [y0sif/whisrs](https://github.com/y0sif/whisrs) 提供 Vulkan GPU 后端的预编译包（上游官方 `whisrs-bin` 仅提供 CPU 后端）：
 
 | 任务 | 包名 | 来源 |
 | --- | --- | --- |
 | `whisrs-vulkan-bin` | `whisrs-vulkan-bin` | 本仓库滚动 release `whisrs` 里的 `whisrs-vulkan-bin-*-x86_64.pkg.tar.zst` |
-| `whisrs-cuda-bin` | `whisrs-cuda-bin` | 本仓库滚动 release `whisrs` 里的 `whisrs-cuda-bin-*-x86_64.pkg.tar.zst` |
 
 预构建与 AUR 发布统一由 `.github/workflows/main.yml` 驱动：
 
-- 跟踪上游 `y0sif/whisrs` 最新 release，在 `archlinux:base-devel` 容器内用 `makepkg` 分别编译 Vulkan 与 CUDA 后端，保证与 Arch Linux 的库和 CUDA 版本 ABI 一致。
+- 跟踪上游 `y0sif/whisrs` 最新 release，在 `archlinux:base-devel` 容器内用 `makepkg` 编译 Vulkan 后端，保证与 Arch Linux 的运行库 ABI 一致。
 - 本仓库为该包组只维护一个滚动 release（tag `whisrs`），每次升级覆盖新版本并清理旧版本资产，只保留最新版本。
 - 上传的 `.pkg.tar.zst` 是完整的 Arch 软件包，可直接用 `pacman -U` 安装；对应的 AUR 包原地下载该 `.pkg.tar.zst` 并用 `bsdtar` 解包重打包。
-- Release 更新完成后，同一 workflow 内的 `Auto AUR` job 直接发布两个独立 AUR 仓库，用户按需安装对应后端即可。
+- Release 更新完成后，同一 workflow 内的 `Auto AUR` job 直接发布 `whisrs-vulkan-bin`。
 
 许可证仅适用于脚本本身，不适用于生成的 AUR 包。
 
@@ -168,8 +167,7 @@ go build -o auto-aur .
     { "task": "your-szu-life-bin" },
     { "task": "your-szu-life-git" },
     { "task": "openzwork-electron-bin" },
-    { "task": "whisrs-vulkan-bin" },
-    { "task": "whisrs-cuda-bin" }
+    { "task": "whisrs-vulkan-bin" }
   ],
   "disabled": []
 }

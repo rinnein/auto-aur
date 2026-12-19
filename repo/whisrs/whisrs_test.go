@@ -14,9 +14,7 @@ import (
 
 const (
 	vulkanAssetSum = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	cudaAssetSum   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	vulkanSumsSum  = "1111111111111111111111111111111111111111111111111111111111111111"
-	cudaSumsSum    = "2222222222222222222222222222222222222222222222222222222222222222"
 	digestSum      = "3333333333333333333333333333333333333333333333333333333333333333"
 )
 
@@ -29,22 +27,15 @@ func releaseAssets() []repo.Asset {
 			SHA256: vulkanAssetSum,
 		},
 		{
-			Name:   "whisrs-cuda-bin-0.3.0-1-x86_64.pkg.tar.zst",
-			URL:    "https://github.com/rinnein/auto-aur/releases/download/whisrs/whisrs-cuda-bin-0.3.0-1-x86_64.pkg.tar.zst",
-			Size:   80_000_000,
-			SHA256: cudaAssetSum,
-		},
-		{
 			Name: "SHA256SUMS",
 			URL:  "https://github.com/rinnein/auto-aur/releases/download/whisrs/SHA256SUMS",
-			Size: 220,
+			Size: 110,
 		},
 	}
 }
 
 func sumsBody() string {
-	return vulkanSumsSum + "  whisrs-vulkan-bin-0.3.0-1-x86_64.pkg.tar.zst\n" +
-		cudaSumsSum + "  whisrs-cuda-bin-0.3.0-1-x86_64.pkg.tar.zst\n"
+	return vulkanSumsSum + "  whisrs-vulkan-bin-0.3.0-1-x86_64.pkg.tar.zst\n"
 }
 
 func testUpstream() repo.Upstream {
@@ -64,26 +55,25 @@ func testNet() repo.Net {
 
 func TestVersionFromAsset(t *testing.T) {
 	cases := []struct {
-		pkg  string
 		name string
 		want string
 		ok   bool
 	}{
-		{pkgVulkan, "whisrs-vulkan-bin-0.3.0-1-x86_64.pkg.tar.zst", "0.3.0", true},
-		{pkgCUDA, "whisrs-cuda-bin-0.3.0-2-x86_64.pkg.tar.zst", "0.3.0", true},
-		{pkgVulkan, "whisrs-cuda-bin-0.3.0-1-x86_64.pkg.tar.zst", "", false},
-		{pkgVulkan, "whisrs-vulkan-bin-0.3.0-x86_64.pkg.tar.zst", "", false},
+		{"whisrs-vulkan-bin-0.3.0-1-x86_64.pkg.tar.zst", "0.3.0", true},
+		{"whisrs-vulkan-bin-0.3.1-2-x86_64.pkg.tar.zst", "0.3.1", true},
+		{"whisrs-other-bin-0.3.0-1-x86_64.pkg.tar.zst", "", false},
+		{"whisrs-vulkan-bin-0.3.0-x86_64.pkg.tar.zst", "", false},
 	}
 	for _, tc := range cases {
-		got, ok := versionFromAsset(tc.pkg, tc.name)
+		got, ok := versionFromAsset(tc.name)
 		if ok != tc.ok || got != tc.want {
-			t.Errorf("versionFromAsset(%q, %q) = (%q, %v) want (%q, %v)", tc.pkg, tc.name, got, ok, tc.want, tc.ok)
+			t.Errorf("versionFromAsset(%q) = (%q, %v) want (%q, %v)", tc.name, got, ok, tc.want, tc.ok)
 		}
 	}
 }
 
 func TestPkgverFallbackAndValidation(t *testing.T) {
-	g := &Generator{spec: vulkanSpec}
+	g := &Generator{}
 
 	up := testUpstream()
 	up.Version = ""
@@ -101,65 +91,38 @@ func TestPkgverFallbackAndValidation(t *testing.T) {
 	}
 }
 
-func TestRenderBothBackends(t *testing.T) {
-	cases := []struct {
-		name      string
-		spec      backendSpec
-		wantSum   string
-		wantDeps  string
-		wantAsset string
-	}{
-		{
-			name:      pkgVulkan,
-			spec:      vulkanSpec,
-			wantSum:   vulkanSumsSum,
-			wantDeps:  "depends=('gcc-libs' 'alsa-lib' 'libxkbcommon' 'vulkan-icd-loader' 'vulkan-driver')",
-			wantAsset: "whisrs-vulkan-bin-0.3.0-1-x86_64.pkg.tar.zst",
-		},
-		{
-			name:      pkgCUDA,
-			spec:      cudaSpec,
-			wantSum:   cudaSumsSum,
-			wantDeps:  "depends=('gcc-libs' 'alsa-lib' 'libxkbcommon' 'cuda' 'nvidia-utils')",
-			wantAsset: "whisrs-cuda-bin-0.3.0-1-x86_64.pkg.tar.zst",
-		},
+func TestRender(t *testing.T) {
+	g := (&Generator{}).WithMaintainer("Rinne <r@example.invalid>", conf.Overrides{})
+	gen, err := g.Render(repo.Context{Upstream: testUpstream(), Pkgrel: 2, Net: testNet()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"# Maintainer: Rinne <r@example.invalid>",
+		"pkgname=whisrs-vulkan-bin",
+		"pkgver=0.3.0",
+		"pkgrel=2",
+		"license=('MIT')",
+		"depends=('gcc-libs' 'alsa-lib' 'libxkbcommon' 'vulkan-icd-loader' 'vulkan-driver')",
+		"provides=('whisrs')",
+		"conflicts=('whisrs' 'whisrs-git')",
+		"options=('!strip' '!debug')",
+		`_archive="whisrs-vulkan-bin-0.3.0-1-x86_64.pkg.tar.zst"`,
+		`noextract=("${_archive}")`,
+		"sha256sums_x86_64=('" + vulkanSumsSum + "')",
+		`bsdtar -xf "${srcdir}/${_archive}" -C "${pkgdir}"`,
+	} {
+		if !strings.Contains(gen.PKGBUILD, want) {
+			t.Errorf("missing %q in PKGBUILD:\n%s", want, gen.PKGBUILD)
+		}
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			g := (&Generator{spec: tc.spec}).WithMaintainer("Rinne <r@example.invalid>", conf.Overrides{})
-			gen, err := g.Render(repo.Context{Upstream: testUpstream(), Pkgrel: 2, Net: testNet()})
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, want := range []string{
-				"# Maintainer: Rinne <r@example.invalid>",
-				"pkgname=" + tc.name,
-				"pkgver=0.3.0",
-				"pkgrel=2",
-				"license=('MIT')",
-				tc.wantDeps,
-				"provides=('whisrs')",
-				"conflicts=('whisrs' 'whisrs-git')",
-				"options=('!strip' '!debug')",
-				`_archive="` + tc.wantAsset + `"`,
-				`noextract=("${_archive}")`,
-				"sha256sums_x86_64=('" + tc.wantSum + "')",
-				`bsdtar -xf "${srcdir}/${_archive}" -C "${pkgdir}"`,
-			} {
-				if !strings.Contains(gen.PKGBUILD, want) {
-					t.Errorf("missing %q in PKGBUILD:\n%s", want, gen.PKGBUILD)
-				}
-			}
-
-			p := filepath.Join(t.TempDir(), "PKGBUILD")
-			if err := os.WriteFile(p, []byte(gen.PKGBUILD), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if out, err := exec.Command("bash", "-n", p).CombinedOutput(); err != nil {
-				t.Fatalf("PKGBUILD does not parse: %v\n%s", err, out)
-			}
-		})
+	p := filepath.Join(t.TempDir(), "PKGBUILD")
+	if err := os.WriteFile(p, []byte(gen.PKGBUILD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("bash", "-n", p).CombinedOutput(); err != nil {
+		t.Fatalf("PKGBUILD does not parse: %v\n%s", err, out)
 	}
 }
 
@@ -178,48 +141,37 @@ func TestSrcinfoViaMakepkg(t *testing.T) {
 		missing("makepkg refuses to run as root")
 	}
 
-	cases := []struct {
-		name      string
-		spec      backendSpec
-		wantSum   string
-		wantAsset string
-	}{
-		{pkgVulkan, vulkanSpec, vulkanSumsSum, "whisrs-vulkan-bin-0.3.0-1-x86_64.pkg.tar.zst"},
-		{pkgCUDA, cudaSpec, cudaSumsSum, "whisrs-cuda-bin-0.3.0-1-x86_64.pkg.tar.zst"},
+	gen, err := (&Generator{}).Render(repo.Context{Upstream: testUpstream(), Pkgrel: 2, Net: testNet()})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			gen, err := (&Generator{spec: tc.spec}).Render(repo.Context{Upstream: testUpstream(), Pkgrel: 2, Net: testNet()})
-			if err != nil {
-				t.Fatal(err)
-			}
-			srcinfo, err := pkgbuild.Srcinfo(gen.PKGBUILD)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, want := range []string{
-				"pkgbase = " + tc.name + "\n",
-				"\tpkgver = 0.3.0\n",
-				"\tpkgrel = 2\n",
-				"\tprovides = whisrs\n",
-				"\tconflicts = whisrs\n",
-				"\tconflicts = whisrs-git\n",
-				"\tnoextract = " + tc.wantAsset + "\n",
-				"\toptions = !strip\n",
-				"\toptions = !debug\n",
-				"\tsha256sums_x86_64 = " + tc.wantSum + "\n",
-				"\npkgname = " + tc.name + "\n",
-			} {
-				if !strings.Contains(srcinfo, want) {
-					t.Errorf("missing %q in .SRCINFO:\n%s", want, srcinfo)
-				}
-			}
-		})
+	srcinfo, err := pkgbuild.Srcinfo(gen.PKGBUILD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"pkgbase = whisrs-vulkan-bin\n",
+		"\tpkgver = 0.3.0\n",
+		"\tpkgrel = 2\n",
+		"\tdepends = vulkan-icd-loader\n",
+		"\tdepends = vulkan-driver\n",
+		"\tprovides = whisrs\n",
+		"\tconflicts = whisrs\n",
+		"\tconflicts = whisrs-git\n",
+		"\tnoextract = whisrs-vulkan-bin-0.3.0-1-x86_64.pkg.tar.zst\n",
+		"\toptions = !strip\n",
+		"\toptions = !debug\n",
+		"\tsha256sums_x86_64 = " + vulkanSumsSum + "\n",
+		"\npkgname = whisrs-vulkan-bin\n",
+	} {
+		if !strings.Contains(srcinfo, want) {
+			t.Errorf("missing %q in .SRCINFO:\n%s", want, srcinfo)
+		}
 	}
 }
 
 func TestChecksumFallbacks(t *testing.T) {
-	g := &Generator{spec: vulkanSpec}
+	g := &Generator{}
 
 	net := testNet()
 	net.Checksum = func(string) (string, error) { return "", os.ErrDeadlineExceeded }
@@ -253,12 +205,12 @@ func TestChecksumFallbacks(t *testing.T) {
 
 func TestMissingAssetFails(t *testing.T) {
 	up := repo.Upstream{Tag: "whisrs", Version: "0.3.0", Assets: []repo.Asset{{Name: "SHA256SUMS", URL: "u"}}}
-	if _, err := (&Generator{spec: cudaSpec}).Render(repo.Context{Upstream: up, Net: testNet()}); err == nil {
-		t.Fatal("expected error when backend package asset is missing")
+	if _, err := (&Generator{}).Render(repo.Context{Upstream: up, Net: testNet()}); err == nil {
+		t.Fatal("expected error when package asset is missing")
 	}
 }
 
-func TestTriggerSelectsWhisrsTasks(t *testing.T) {
+func TestTriggerSelectsWhisrsTask(t *testing.T) {
 	tr := repo.Trigger{
 		Source: "rinnein/auto-aur",
 		Tasks:  []string{"whisrs-*"},
@@ -268,8 +220,8 @@ func TestTriggerSelectsWhisrsTasks(t *testing.T) {
 	if len(unknown) != 0 {
 		t.Fatalf("unexpected unknown tasks: %v", unknown)
 	}
-	if len(selected) != 2 || selected[0] != pkgVulkan || selected[1] != pkgCUDA {
-		t.Fatalf("selected=%v want [%s %s]", selected, pkgVulkan, pkgCUDA)
+	if len(selected) != 1 || selected[0] != pkgName {
+		t.Fatalf("selected=%v want [%s]", selected, pkgName)
 	}
 
 	other := repo.Trigger{

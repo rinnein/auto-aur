@@ -13,51 +13,28 @@ const (
 	releaseRepo = "rinnein/auto-aur"
 	releaseTag  = "whisrs"
 
-	pkgVulkan = "whisrs-vulkan-bin"
-	pkgCUDA   = "whisrs-cuda-bin"
-
+	pkgName     = "whisrs-vulkan-bin"
 	virtualName = "whisrs"
 	pkgURL      = "https://github.com/y0sif/whisrs"
 	licenseName = "MIT"
-	baseDesc    = "Linux-first voice-to-text dictation tool, written in Rust"
+	pkgDesc     = "Linux-first voice-to-text dictation tool, written in Rust (Vulkan, prebuilt binary)"
 )
 
 var (
-	baseDepends = []string{"gcc-libs", "alsa-lib", "libxkbcommon"}
-	conflicts   = []string{"whisrs", "whisrs-git"}
-	binOptions  = []string{"!strip", "!debug"}
-)
-
-type backendSpec struct {
-	pkgName      string
-	descSuffix   string
-	extraDepends []string
-}
-
-var (
-	vulkanSpec = backendSpec{
-		pkgName:      pkgVulkan,
-		descSuffix:   "Vulkan, prebuilt binary",
-		extraDepends: []string{"vulkan-icd-loader", "vulkan-driver"},
-	}
-	cudaSpec = backendSpec{
-		pkgName:      pkgCUDA,
-		descSuffix:   "NVIDIA CUDA, prebuilt binary",
-		extraDepends: []string{"cuda", "nvidia-utils"},
-	}
+	depends    = []string{"gcc-libs", "alsa-lib", "libxkbcommon", "vulkan-icd-loader", "vulkan-driver"}
+	conflicts  = []string{"whisrs", "whisrs-git"}
+	binOptions = []string{"!strip", "!debug"}
 )
 
 func init() {
-	repo.Register(pkgVulkan, &Generator{spec: vulkanSpec})
-	repo.Register(pkgCUDA, &Generator{spec: cudaSpec})
+	repo.Register(pkgName, &Generator{})
 }
 
 type Generator struct {
-	spec       backendSpec
 	maintainer string
 }
 
-func (g *Generator) Pkgname() string { return g.spec.pkgName }
+func (g *Generator) Pkgname() string { return pkgName }
 
 func (g *Generator) Wanted() repo.Wanted {
 	return repo.Wanted{Repo: releaseRepo, Tag: releaseTag}
@@ -69,26 +46,15 @@ func (g *Generator) WithMaintainer(m string, _ conf.Overrides) repo.Generator {
 	return &cp
 }
 
-func (g *Generator) pkgdesc() string {
-	return fmt.Sprintf("%s (%s)", baseDesc, g.spec.descSuffix)
-}
-
-func (g *Generator) depends() []string {
-	out := make([]string, 0, len(baseDepends)+len(g.spec.extraDepends))
-	out = append(out, baseDepends...)
-	out = append(out, g.spec.extraDepends...)
-	return out
-}
-
-func (g *Generator) releaseAsset(up repo.Upstream) (repo.Asset, error) {
-	prefix := g.spec.pkgName + "-"
+func releaseAsset(up repo.Upstream) (repo.Asset, error) {
+	const prefix = pkgName + "-"
 	const suffix = "-x86_64.pkg.tar.zst"
 	for _, a := range up.Assets {
 		if strings.HasPrefix(a.Name, prefix) && strings.HasSuffix(a.Name, suffix) {
 			return a, nil
 		}
 	}
-	return repo.Asset{}, fmt.Errorf("%s: release %s has no x86_64 .pkg.tar.zst asset", g.spec.pkgName, up.Tag)
+	return repo.Asset{}, fmt.Errorf("%s: release %s has no x86_64 .pkg.tar.zst asset", pkgName, up.Tag)
 }
 
 func sumsAsset(up repo.Upstream) (repo.Asset, bool) {
@@ -103,40 +69,40 @@ func sumsAsset(up repo.Upstream) (repo.Asset, bool) {
 func (g *Generator) Pkgver(up repo.Upstream) (string, error) {
 	ver := up.Version
 	if ver == "" {
-		asset, err := g.releaseAsset(up)
+		asset, err := releaseAsset(up)
 		if err != nil {
 			return "", err
 		}
-		v, ok := versionFromAsset(g.spec.pkgName, asset.Name)
+		v, ok := versionFromAsset(asset.Name)
 		if !ok {
-			return "", fmt.Errorf("%s: cannot determine a version for release %s", g.spec.pkgName, up.Tag)
+			return "", fmt.Errorf("%s: cannot determine a version for release %s", pkgName, up.Tag)
 		}
 		ver = v
 	}
-	if err := checkPkgver(g.spec.pkgName, ver); err != nil {
+	if err := checkPkgver(ver); err != nil {
 		return "", err
 	}
 	return ver, nil
 }
 
-func checkPkgver(pkg, ver string) error {
+func checkPkgver(ver string) error {
 	if ver == "" {
-		return fmt.Errorf("%s: empty pkgver", pkg)
+		return fmt.Errorf("%s: empty pkgver", pkgName)
 	}
 	if strings.ContainsAny(ver, " \t\n/:-") {
-		return fmt.Errorf("%s: upstream version %q cannot be a pkgver (contains a forbidden character)", pkg, ver)
+		return fmt.Errorf("%s: upstream version %q cannot be a pkgver (contains a forbidden character)", pkgName, ver)
 	}
 	for _, r := range ver {
 		if r > 127 {
-			return fmt.Errorf("%s: upstream version %q is not ASCII", pkg, ver)
+			return fmt.Errorf("%s: upstream version %q is not ASCII", pkgName, ver)
 		}
 	}
 	return nil
 }
 
-// versionFromAsset parses <pkg>-<ver>-<rel>-x86_64.pkg.tar.zst.
-func versionFromAsset(pkg, name string) (string, bool) {
-	prefix := pkg + "-"
+// versionFromAsset parses whisrs-vulkan-bin-<ver>-<rel>-x86_64.pkg.tar.zst.
+func versionFromAsset(name string) (string, bool) {
+	const prefix = pkgName + "-"
 	const suffix = "-x86_64.pkg.tar.zst"
 	if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, suffix) {
 		return "", false
@@ -163,7 +129,7 @@ func sumFromSums(sums, name string) string {
 	return ""
 }
 
-func checksum(pkg string, ctx repo.Context, asset repo.Asset) (string, error) {
+func checksum(ctx repo.Context, asset repo.Asset) (string, error) {
 	if sums, ok := sumsAsset(ctx.Upstream); ok && ctx.Net.Checksum != nil {
 		if body, err := ctx.Net.Checksum(sums.URL); err == nil {
 			if sum := sumFromSums(body, asset.Name); sum != "" {
@@ -177,11 +143,11 @@ func checksum(pkg string, ctx repo.Context, asset repo.Asset) (string, error) {
 	if ctx.Net.Digest != nil {
 		sum, err := ctx.Net.Digest(asset.URL, "sha256")
 		if err != nil {
-			return "", fmt.Errorf("%s: checksum %s: %w", pkg, asset.Name, err)
+			return "", fmt.Errorf("%s: checksum %s: %w", pkgName, asset.Name, err)
 		}
 		return sum, nil
 	}
-	return "", fmt.Errorf("%s: no checksum available for %s", pkg, asset.Name)
+	return "", fmt.Errorf("%s: no checksum available for %s", pkgName, asset.Name)
 }
 
 func quoteAll(in []string) string {
@@ -193,7 +159,7 @@ func quoteAll(in []string) string {
 }
 
 func (g *Generator) Render(ctx repo.Context) (repo.Generated, error) {
-	asset, err := g.releaseAsset(ctx.Upstream)
+	asset, err := releaseAsset(ctx.Upstream)
 	if err != nil {
 		return repo.Generated{}, err
 	}
@@ -201,31 +167,29 @@ func (g *Generator) Render(ctx repo.Context) (repo.Generated, error) {
 	if err != nil {
 		return repo.Generated{}, err
 	}
-	sum, err := checksum(g.spec.pkgName, ctx, asset)
+	sum, err := checksum(ctx, asset)
 	if err != nil {
 		return repo.Generated{}, err
 	}
 	if len(sum) != 64 || strings.Trim(sum, "0123456789abcdef") != "" {
-		return repo.Generated{}, fmt.Errorf("%s: unexpected sha256 %q for %s", g.spec.pkgName, sum, asset.Name)
+		return repo.Generated{}, fmt.Errorf("%s: unexpected sha256 %q for %s", pkgName, sum, asset.Name)
 	}
 
 	pkgrel := ctx.Pkgrel
 	if pkgrel == 0 {
 		pkgrel = 1
 	}
-	desc := g.pkgdesc()
-	deps := g.depends()
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Maintainer: %s\n\n", g.maintainer)
-	fmt.Fprintf(&b, "pkgname=%s\n", g.spec.pkgName)
+	fmt.Fprintf(&b, "pkgname=%s\n", pkgName)
 	fmt.Fprintf(&b, "pkgver=%s\n", ver)
 	fmt.Fprintf(&b, "pkgrel=%d\n", pkgrel)
-	fmt.Fprintf(&b, "pkgdesc=\"%s\"\n", desc)
+	fmt.Fprintf(&b, "pkgdesc=\"%s\"\n", pkgDesc)
 	b.WriteString("arch=('x86_64')\n")
 	fmt.Fprintf(&b, "url=\"%s\"\n", pkgURL)
 	fmt.Fprintf(&b, "license=('%s')\n", licenseName)
-	fmt.Fprintf(&b, "depends=(%s)\n", quoteAll(deps))
+	fmt.Fprintf(&b, "depends=(%s)\n", quoteAll(depends))
 	fmt.Fprintf(&b, "provides=('%s')\n", virtualName)
 	fmt.Fprintf(&b, "conflicts=(%s)\n", quoteAll(conflicts))
 	fmt.Fprintf(&b, "options=(%s)\n\n", quoteAll(binOptions))
@@ -242,7 +206,7 @@ package() {
 
 	src := b.String()
 	return repo.Generated{
-		Pkgname:     g.spec.pkgName,
+		Pkgname:     pkgName,
 		Pkgver:      ver,
 		Pkgrel:      pkgrel,
 		PKGBUILD:    src,

@@ -24,11 +24,6 @@ on:
         description: "Upstream y0sif/whisrs tag (e.g. v0.3.0); leave empty for latest"
         required: false
         default: ""
-      whisrs_cuda_arch:
-        type: string
-        description: "CMAKE_CUDA_ARCHITECTURES for whisrs-cuda-bin"
-        required: false
-        default: "75;80;86;89;90;120"
       debug_enabled:
         type: boolean
         description: "Run with tmate debugging enabled"
@@ -48,7 +43,6 @@ jobs:
       should_build: ${{ steps.check.outputs.should_build }}
       upstream_tag: ${{ steps.check.outputs.upstream_tag }}
       version: ${{ steps.check.outputs.version }}
-      cuda_arch: ${{ steps.check.outputs.cuda_arch }}
     steps:
       - name: Compare upstream version with rolling release
         id: check
@@ -56,12 +50,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_TOKEN || github.token }}
           INPUT_VERSION: ${{ inputs.whisrs_version }}
           FORCE_REBUILD: ${{ inputs.force_rebuild }}
-          INPUT_CUDA_ARCH: ${{ inputs.whisrs_cuda_arch }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
 
-          cuda_arch="${INPUT_CUDA_ARCH:-75;80;86;89;90;120}"
           if [ -n "$INPUT_VERSION" ]; then
             upstream_tag="$INPUT_VERSION"
           else
@@ -75,7 +67,6 @@ jobs:
 
           want_title="whisrs ${upstream_tag}"
           want_vulkan="whisrs-vulkan-bin-${version}-1-x86_64.pkg.tar.zst"
-          want_cuda="whisrs-cuda-bin-${version}-1-x86_64.pkg.tar.zst"
 
           should_build="false"
           if [ "$FORCE_REBUILD" = "true" ]; then
@@ -89,7 +80,7 @@ jobs:
             elif [ "$(jq -r '.name' <<<"$rel_json")" != "$want_title" ]; then
               should_build="true"
             else
-              for asset in "$want_vulkan" "$want_cuda" "SHA256SUMS"; do
+              for asset in "$want_vulkan" "SHA256SUMS"; do
                 if ! jq -e --arg n "$asset" '.assets | any(.name == $n)' <<<"$rel_json" >/dev/null; then
                   should_build="true"
                   break
@@ -102,48 +93,33 @@ jobs:
             echo "should_build=${should_build}"
             echo "upstream_tag=${upstream_tag}"
             echo "version=${version}"
-            echo "cuda_arch=${cuda_arch}"
           } >> "$GITHUB_OUTPUT"
           echo "upstream_tag=${upstream_tag} version=${version} should_build=${should_build}"
 
   whisrs-build:
-    name: Build whisrs-${{ matrix.backend }}-bin
+    name: Build whisrs-vulkan-bin
     needs: whisrs-check
     if: needs.whisrs-check.outputs.should_build == 'true'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        backend: [vulkan, cuda]
     steps:
       - uses: actions/checkout@v4
-
-      - name: Free disk space for CUDA toolchain
-        if: matrix.backend == 'cuda'
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /usr/local/.ghcup
-          df -h /
 
       - name: Cache Cargo registry
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/cargo-cache
-          key: whisrs-cargo-${{ matrix.backend }}-${{ needs.whisrs-check.outputs.upstream_tag }}
+          key: whisrs-cargo-vulkan-${{ needs.whisrs-check.outputs.upstream_tag }}
           restore-keys: |
-            whisrs-cargo-${{ matrix.backend }}-
+            whisrs-cargo-vulkan-
 
       - name: Build .pkg.tar.zst in Arch container
         env:
-          BACKEND: ${{ matrix.backend }}
           UPSTREAM_TAG: ${{ needs.whisrs-check.outputs.upstream_tag }}
-          CUDA_ARCH: ${{ needs.whisrs-check.outputs.cuda_arch }}
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/cargo-cache" "${RUNNER_TEMP}/dist"
           docker run --rm \
-            -e BACKEND="${BACKEND}" \
             -e UPSTREAM_TAG="${UPSTREAM_TAG}" \
-            -e CUDA_ARCH="${CUDA_ARCH}" \
             -e OUT_DIR="/dist" \
             -e CARGO_HOME_MOUNT="/cargo-cache" \
             -v "${GITHUB_WORKSPACE}:/work:ro" \
@@ -155,7 +131,7 @@ jobs:
       - name: Upload package artifact
         uses: actions/upload-artifact@v4
         with:
-          name: whisrs-${{ matrix.backend }}-bin
+          name: whisrs-vulkan-bin
           path: ${{ runner.temp }}/dist/*.pkg.tar.zst
           if-no-files-found: error
 
@@ -186,19 +162,17 @@ jobs:
           REPO: ${{ github.repository }}
           UPSTREAM_TAG: ${{ needs.whisrs-check.outputs.upstream_tag }}
           VERSION: ${{ needs.whisrs-check.outputs.version }}
-          CUDA_ARCH: ${{ needs.whisrs-check.outputs.cuda_arch }}
         run: |
           set -euo pipefail
           title="whisrs ${UPSTREAM_TAG}"
           cat > notes.md <<EOF
-          Prebuilt Arch Linux packages for [y0sif/whisrs ${UPSTREAM_TAG}](https://github.com/y0sif/whisrs/releases/tag/${UPSTREAM_TAG}).
+          Prebuilt Arch Linux package for [y0sif/whisrs ${UPSTREAM_TAG}](https://github.com/y0sif/whisrs/releases/tag/${UPSTREAM_TAG}).
 
           version: ${VERSION}
 
           - \`whisrs-vulkan-bin\` (Vulkan)
-          - \`whisrs-cuda-bin\` (NVIDIA CUDA, \`CMAKE_CUDA_ARCHITECTURES=${CUDA_ARCH}\`)
 
-          Each \`.pkg.tar.zst\` can be installed directly with \`pacman -U\`, or via AUR (\`whisrs-vulkan-bin\` / \`whisrs-cuda-bin\`).
+          The \`.pkg.tar.zst\` can be installed directly with \`pacman -U\`, or via AUR (\`whisrs-vulkan-bin\`).
           EOF
 
           if gh release view whisrs --repo "$REPO" >/dev/null 2>&1; then
