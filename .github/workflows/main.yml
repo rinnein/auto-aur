@@ -112,7 +112,7 @@ jobs:
     if: needs.whisrs-check.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         backend: [vulkan, cuda]
     steps:

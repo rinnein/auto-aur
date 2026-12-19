@@ -38,6 +38,68 @@ BUILD_DIR="/build"
 rm -rf "${BUILD_DIR}"
 mkdir -p "${BUILD_DIR}" "${OUT_DIR}"
 
+if [[ "${BACKEND}" == "vulkan" ]]; then
+  # glslang 16.7+ (shaderc 2026.5) rejects duplicate OpExecutionMode RoundingModeRTE
+  # when ggml's unguarded rte.glsl is included twice in copy_to_quant.comp.
+  mkdir -p "${BUILD_DIR}/glslc-wrap"
+  cat > "${BUILD_DIR}/glslc-wrap/glslc" <<'WRAP_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+real="/usr/bin/glslc"
+args=("$@")
+input_index=-1
+output=""
+skip_next=0
+for i in "${!args[@]}"; do
+  arg="${args[$i]}"
+  if [[ "${skip_next}" == 1 ]]; then
+    skip_next=0
+    continue
+  fi
+  case "${arg}" in
+    -o) skip_next=1; output="${args[$((i + 1))]:-}" ;;
+    -o*) output="${arg#-o}" ;;
+    -MF|-MT|-I|-D|-U|-x|--target-env|--target-spv|-fshader-stage|-fentry-point|-std)
+      skip_next=1 ;;
+    -*) ;;
+    *) [[ "${input_index}" -lt 0 ]] && input_index=$i ;;
+  esac
+done
+
+if [[ "${input_index}" -lt 0 || -z "${output}" || "${output}" == "-" ]]; then
+  exec "${real}" "$@"
+fi
+
+input="${args[$input_index]}"
+source_dir="$(cd "$(dirname "${input}")" && pwd -P)"
+if [[ ! -f "${source_dir}/rte.glsl" ]] || grep -q '^#ifndef' "${source_dir}/rte.glsl"; then
+  exec "${real}" "$@"
+fi
+
+key="$(printf '%s' "${source_dir}" | sha256sum | cut -c1-16)"
+output_dir="$(cd "$(dirname "${output}")" && pwd -P)"
+mirror="${output_dir}/guarded-shaders-${key}"
+if [[ ! -f "${mirror}/.complete" ]]; then
+  staging="$(mktemp -d "${output_dir}/guarded-shaders-${key}.XXXXXX")"
+  cp -R "${source_dir}/." "${staging}/"
+  {
+    printf '#ifndef GGML_VULKAN_RTE_GLSL_GUARD\n#define GGML_VULKAN_RTE_GLSL_GUARD\n'
+    cat "${source_dir}/rte.glsl"
+    printf '\n#endif\n'
+  } > "${staging}/rte.glsl"
+  touch "${staging}/.complete"
+  if ! mv -T "${staging}" "${mirror}" 2>/dev/null; then
+    rm -rf "${staging}"
+  fi
+fi
+
+args[$input_index]="${mirror}/$(basename "${input}")"
+exec "${real}" "${args[@]}"
+WRAP_EOF
+  chmod 755 "${BUILD_DIR}/glslc-wrap/glslc"
+fi
+
 CARGO_DIR="/home/builder/.cargo"
 if [[ -n "${CARGO_HOME_MOUNT}" ]]; then
   mkdir -p "${CARGO_HOME_MOUNT}"
@@ -91,11 +153,23 @@ _cuda_env() {
 build() {
   cd "whisrs-${pkgver}"
   export GGML_NATIVE=OFF
+  local rc=0
   if [[ "${_backend}" == "cuda" ]]; then
-    (_cuda_env; cargo build --frozen --release --features cuda)
+    (_cuda_env; cargo build --frozen --release --features cuda) || rc=$?
   else
-    export TRANSCRIBE_CMAKE_ARGS="-DGGML_NATIVE=OFF"
-    cargo build --frozen --release --features "${_backend}"
+    export CMAKE_PROGRAM_PATH="/build/glslc-wrap"
+    export PATH="/build/glslc-wrap:${PATH}"
+    export TRANSCRIBE_CMAKE_ARGS="-DGGML_NATIVE=OFF -DCMAKE_PROGRAM_PATH=/build/glslc-wrap"
+    cargo build --frozen --release --features "${_backend}" || rc=$?
+  fi
+  if [[ "${rc}" -ne 0 ]]; then
+    find target/release/build -type f -name output 2>/dev/null | while IFS= read -r out; do
+      if grep -q 'cannot compile' "${out}"; then
+        echo "=== ${out} ===" >&2
+        grep -A 6 'cannot compile' "${out}" | head -n 60 >&2
+      fi
+    done
+    return "${rc}"
   fi
 }
 
