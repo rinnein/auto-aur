@@ -7,8 +7,31 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rinnein/auto-aur/internal/pkgbuild"
 	"github.com/rinnein/auto-aur/repo"
 )
+
+func makepkgSrcinfo(t *testing.T, pb string) string {
+	t.Helper()
+	required := os.Getenv("AUTO_AUR_REQUIRE_MAKEPKG") != ""
+	missing := func(why string) {
+		if required {
+			t.Fatalf("AUTO_AUR_REQUIRE_MAKEPKG is set but %s", why)
+		}
+		t.Skip(why)
+	}
+	if _, err := exec.LookPath("makepkg"); err != nil {
+		missing("makepkg is not installed")
+	}
+	if os.Geteuid() == 0 {
+		missing("makepkg refuses to run as root")
+	}
+	out, err := pkgbuild.Srcinfo(pb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
 
 // canaryAssets mirrors the real canary release of rinnein/your-szu-life.
 func canaryAssets() []repo.Asset {
@@ -249,9 +272,6 @@ func TestBothPackagesConflictWithEachOther(t *testing.T) {
 		if !strings.Contains(gen.PKGBUILD, "provides=('your-szu-life')") {
 			t.Errorf("%s does not provide the virtual name", name)
 		}
-		if !strings.Contains(gen.Srcinfo, "\tprovides = your-szu-life\n") {
-			t.Errorf("%s SRCINFO lacks provides", name)
-		}
 	}
 }
 
@@ -269,41 +289,40 @@ func TestNoRealAliasPackageIsPublished(t *testing.T) {
 	}
 }
 
-func TestSrcinfoListsOneValuePerLine(t *testing.T) {
-	gen, err := (&binGen{}).Render(repo.Context{Upstream: repo.Upstream{Tag: "canary", Version: "0.10.0", Assets: canaryAssets()}, Net: testIO()})
+func TestSrcinfoViaMakepkg(t *testing.T) {
+	binGenRes, err := (&binGen{}).Render(repo.Context{Upstream: repo.Upstream{Tag: "canary", Version: "0.10.0", Assets: canaryAssets(), Description: "a description with an apostrophe's quote and $dollar"}, Net: testIO()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A malformed array form here would be read as one broken value.
-	if strings.Contains(gen.Srcinfo, "' '") {
-		t.Fatalf("SRCINFO contains a PKGBUILD array:\n%s", gen.Srcinfo)
-	}
+	binSrc := makepkgSrcinfo(t, binGenRes.PKGBUILD)
 	for _, want := range []string{
+		"pkgbase = your-szu-life-bin\n",
+		"\tpkgdesc = a description with an apostrophe's quote and $dollar\n",
+		"\tdepends = aria2\n",
+		"\tprovides = your-szu-life\n",
 		"\tconflicts = your-szu-life-git\n",
 		"\tconflicts = your-szu-life\n",
 		"\tsource_x86_64 = ",
 		"\tsha256sums_x86_64 = " + testSum,
 	} {
-		if !strings.Contains(gen.Srcinfo, want) {
-			t.Errorf("missing %q in SRCINFO:\n%s", want, gen.Srcinfo)
+		if !strings.Contains(binSrc, want) {
+			t.Errorf("missing %q in bin .SRCINFO:\n%s", want, binSrc)
 		}
 	}
-}
 
-func TestGitSrcinfoUsesArchIndependentSource(t *testing.T) {
-	gen, err := (&gitGen{}).Render(repo.Context{Upstream: repo.Upstream{Commit: "572cce5eb41fbdfce9e27017e6183deed4cd624b", Date: "20261024", Version: "0.10.0"}, Net: testIO()})
+	gitGenRes, err := (&gitGen{}).Render(repo.Context{Upstream: repo.Upstream{Commit: "572cce5eb41fbdfce9e27017e6183deed4cd624b", Date: "20261024", Version: "0.10.0"}, Net: testIO()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The PKGBUILD declares plain source=, so SRCINFO must too.
-	if !strings.Contains(gen.Srcinfo, "\tsource = ") {
-		t.Errorf("missing plain source field:\n%s", gen.Srcinfo)
+	gitSrc := makepkgSrcinfo(t, gitGenRes.PKGBUILD)
+	if !strings.Contains(gitSrc, "\tsource = ") {
+		t.Errorf("missing plain source field:\n%s", gitSrc)
 	}
-	if strings.Contains(gen.Srcinfo, "source_x86_64") {
-		t.Errorf("git package must not use an arch-specific source:\n%s", gen.Srcinfo)
+	if strings.Contains(gitSrc, "source_x86_64") {
+		t.Errorf("git package must not use an arch-specific source:\n%s", gitSrc)
 	}
-	if !strings.Contains(gen.Srcinfo, "\tmakedepends = pnpm\n") {
-		t.Errorf("makedepends missing from SRCINFO:\n%s", gen.Srcinfo)
+	if !strings.Contains(gitSrc, "\tmakedepends = pnpm\n") {
+		t.Errorf("makedepends missing from .SRCINFO:\n%s", gitSrc)
 	}
 }
 
@@ -336,9 +355,6 @@ func TestBundledAria2cIsNotInstalled(t *testing.T) {
 		// The real aria2c must come from the aria2 package instead.
 		if !strings.Contains(gen.PKGBUILD, "'aria2'") {
 			t.Errorf("%s does not depend on aria2, so aria2c would be missing", name)
-		}
-		if !strings.Contains(gen.Srcinfo, "\tdepends = aria2\n") {
-			t.Errorf("%s SRCINFO lacks the aria2 dependency", name)
 		}
 	}
 }
@@ -402,9 +418,6 @@ func TestPkgdescComesFromUpstream(t *testing.T) {
 		}
 		if !strings.Contains(gen.PKGBUILD, `pkgdesc="`+about+`"`) {
 			t.Errorf("%s PKGBUILD does not carry the About text:\n%s", name, gen.PKGBUILD)
-		}
-		if !strings.Contains(gen.Srcinfo, "\tpkgdesc = "+about+"\n") {
-			t.Errorf("%s SRCINFO does not carry the About text:\n%s", name, gen.Srcinfo)
 		}
 	}
 }

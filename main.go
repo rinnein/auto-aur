@@ -19,8 +19,10 @@ import (
 	"github.com/rinnein/auto-aur/internal/aur"
 	"github.com/rinnein/auto-aur/internal/conf"
 	"github.com/rinnein/auto-aur/internal/github"
+	"github.com/rinnein/auto-aur/internal/pkgbuild"
 	"github.com/rinnein/auto-aur/repo"
 	_ "github.com/rinnein/auto-aur/repo/openzwork"     // register tasks
+	_ "github.com/rinnein/auto-aur/repo/whisrs"        // register tasks
 	_ "github.com/rinnein/auto-aur/repo/your-szu-life" // register tasks
 )
 
@@ -157,6 +159,7 @@ func runCommand(args []string) error {
 		Publish:  publisher,
 		Checksum: app.HTTPChecksum(token),
 		Digest:   app.HTTPDigest(token),
+		Srcinfo:  pkgbuild.Srcinfo,
 		Log:      logf,
 	}
 

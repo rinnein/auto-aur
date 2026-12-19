@@ -71,7 +71,8 @@ type Generated struct {
 	Pkgname string
 	Pkgver  string
 	Pkgrel  int
-	// PKGBUILD and Srcinfo are the file contents to publish.
+	// PKGBUILD is the file content to publish. Srcinfo is optional; when empty,
+	// the app generates it via makepkg --printsrcinfo.
 	PKGBUILD string
 	Srcinfo  string
 	// Fields is the parsed view of PKGBUILD, used to detect edits that do not

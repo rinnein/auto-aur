@@ -9,7 +9,9 @@
   "packages": [
     { "task": "your-szu-life-bin" },
     { "task": "your-szu-life-git" },
-    { "task": "openzwork-electron-bin" }
+    { "task": "openzwork-electron-bin" },
+    { "task": "whisrs-vulkan-bin" },
+    { "task": "whisrs-cuda-bin" }
   ],
   "disabled": []
 }

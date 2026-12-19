@@ -838,3 +838,65 @@ func TestDescriptionFetchFailureFailsTask(t *testing.T) {
 		t.Fatal("result should carry the error")
 	}
 }
+
+type noSrcinfoGen struct{ pkgname string }
+
+func (g *noSrcinfoGen) Pkgname() string                        { return g.pkgname }
+func (g *noSrcinfoGen) Wanted() repo.Wanted                    { return repo.Wanted{Repo: "example/demo"} }
+func (g *noSrcinfoGen) Pkgver(u repo.Upstream) (string, error) { return u.Version, nil }
+func (g *noSrcinfoGen) Render(ctx repo.Context) (repo.Generated, error) {
+	rel := ctx.Pkgrel
+	if rel == 0 {
+		rel = 1
+	}
+	src := "pkgname=" + g.pkgname + "\npkgver=" + ctx.Upstream.Version + "\n"
+	return repo.Generated{
+		Pkgname:     g.pkgname,
+		Pkgver:      ctx.Upstream.Version,
+		Pkgrel:      rel,
+		PKGBUILD:    src,
+		Fields:      pkgbuild.Parse(src),
+		Fingerprint: ctx.Upstream.Fingerprint,
+	}, nil
+}
+
+func TestSrcinfoGeneratedViaDeps(t *testing.T) {
+	const task, pkgbase = "srcinfo-dep-demo", "srcinfo-dep-pkg"
+	repo.Register(task, &noSrcinfoGen{pkgname: pkgbase})
+
+	dir := t.TempDir()
+	confPath := filepath.Join(dir, "conf.json")
+	cfg := `{"maintainer":"T <t@e.i>","packages":[{"task":"` + task + `"}]}`
+	if err := os.WriteFile(confPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outDir := filepath.Join(dir, "out")
+	calls := 0
+	pub := &fakePublisher{}
+	deps := Deps{
+		Fetch:   &fakeFetcher{rel: github.Release{TagName: "v1.0.0", PublishedAt: "same"}},
+		Publish: pub,
+		Srcinfo: func(pb string) (string, error) {
+			calls++
+			return "pkgbase = " + pkgbase + "\n\tpkgver = 1.0.0\n\npkgname = " + pkgbase + "\n", nil
+		},
+	}
+
+	if _, err := Run(Options{ConfPath: confPath, OutDir: outDir}, deps); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("Srcinfo calls=%d want 1", calls)
+	}
+	if len(pub.got) != 1 || !strings.Contains(pub.got[0].files.Srcinfo, "pkgbase = "+pkgbase) {
+		t.Fatalf("unexpected published .SRCINFO: %+v", pub.got)
+	}
+
+	// Skipped rerun must not invoke makepkg.
+	if _, err := Run(Options{ConfPath: confPath, OutDir: outDir}, deps); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("Srcinfo should not run on skip, calls=%d", calls)
+	}
+}

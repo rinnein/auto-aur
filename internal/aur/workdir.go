@@ -60,8 +60,6 @@ type Workdir struct {
 	Pkgbase string
 	Remote  Remote
 	Git     *gitx.Runner
-	// MkSrcinfo produces .SRCINFO content when makepkg is unavailable.
-	MkSrcinfo func() string
 
 	commitMsg string
 }

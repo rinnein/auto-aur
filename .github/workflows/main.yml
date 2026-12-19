@@ -4,136 +4,294 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: "0 0 * * *" # 每天0点执行
-  # 由其它仓库的 workflow 通过 repository_dispatch 拉起，例如上游发布完
-  # release 之后只更新对应的子包。payload 只用来「缩小范围」，不能凭空
-  # 引入 conf.json 里没有的任务：
-  #   {"client_payload": {"source": "owner/repo", "tasks": ["pkg-bin"],
-  #                       "tag": "canary", "force": false}}
+    - cron: "0 0 * * *"
   repository_dispatch:
     types: [aur-release]
   workflow_dispatch:
     inputs:
       force_update:
         type: boolean
-        description: "Disable skip feature(If no real updates, nothing will be pushed to AUR)"
+        description: "Disable skip feature (republish AUR packages even if unchanged)"
         required: false
         default: false
+      force_rebuild:
+        type: boolean
+        description: "Force rebuilding prebuilt .pkg.tar.zst releases (e.g. whisrs)"
+        required: false
+        default: false
+      whisrs_version:
+        type: string
+        description: "Upstream y0sif/whisrs tag (e.g. v0.3.0); leave empty for latest"
+        required: false
+        default: ""
+      whisrs_cuda_arch:
+        type: string
+        description: "CMAKE_CUDA_ARCHITECTURES for whisrs-cuda-bin"
+        required: false
+        default: "75;80;86;89;90;120"
       debug_enabled:
         type: boolean
-        description: "Run the build with tmate debugging enabled (https://github.com/marketplace/actions/debugging-with-tmate)"
+        description: "Run with tmate debugging enabled"
         required: false
         default: false
 
+concurrency:
+  group: auto-aur-${{ github.event.client_payload.source || 'all' }}
+  cancel-in-progress: false
+
 jobs:
-  # auto-aur writes .SRCINFO itself instead of having CI call makepkg. That is
-  # only safe while its output matches what makepkg produces, and makepkg exists
-  # on Arch alone, so the check needs an Arch container. It runs as a separate
-  # job: publishing must not wait for it, and its failure must not leave a
-  # half-updated AUR behind.
-  srcinfo:
-    name: .SRCINFO matches makepkg
+  whisrs-check:
+    name: Check upstream whisrs release
+    if: github.event_name != 'repository_dispatch' || github.event.client_payload.source == github.repository
     runs-on: ubuntu-latest
-    container: archlinux:base-devel
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      upstream_tag: ${{ steps.check.outputs.upstream_tag }}
+      version: ${{ steps.check.outputs.version }}
+      cuda_arch: ${{ steps.check.outputs.cuda_arch }}
     steps:
-      - name: Install Go
+      - name: Compare upstream version with rolling release
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN || github.token }}
+          INPUT_VERSION: ${{ inputs.whisrs_version }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
+          INPUT_CUDA_ARCH: ${{ inputs.whisrs_cuda_arch }}
+          REPO: ${{ github.repository }}
         run: |
-          pacman -Sy --noconfirm --needed go
-          go version
+          set -euo pipefail
+
+          cuda_arch="${INPUT_CUDA_ARCH:-75;80;86;89;90;120}"
+          if [ -n "$INPUT_VERSION" ]; then
+            upstream_tag="$INPUT_VERSION"
+          else
+            upstream_tag="$(gh api repos/y0sif/whisrs/releases/latest --jq .tag_name)"
+          fi
+          version="${upstream_tag#v}"
+          if [ -z "$version" ] || [ "$version" = "null" ]; then
+            echo "failed to resolve upstream version from tag: $upstream_tag" >&2
+            exit 1
+          fi
+
+          want_title="whisrs ${upstream_tag}"
+          want_vulkan="whisrs-vulkan-bin-${version}-1-x86_64.pkg.tar.zst"
+          want_cuda="whisrs-cuda-bin-${version}-1-x86_64.pkg.tar.zst"
+
+          should_build="false"
+          if [ "$FORCE_REBUILD" = "true" ]; then
+            should_build="true"
+          else
+            rel_json="$(gh release view whisrs --repo "$REPO" --json isDraft,name,assets 2>/dev/null || true)"
+            if [ -z "$rel_json" ]; then
+              should_build="true"
+            elif [ "$(jq -r '.isDraft' <<<"$rel_json")" = "true" ]; then
+              should_build="true"
+            elif [ "$(jq -r '.name' <<<"$rel_json")" != "$want_title" ]; then
+              should_build="true"
+            else
+              for asset in "$want_vulkan" "$want_cuda" "SHA256SUMS"; do
+                if ! jq -e --arg n "$asset" '.assets | any(.name == $n)' <<<"$rel_json" >/dev/null; then
+                  should_build="true"
+                  break
+                fi
+              done
+            fi
+          fi
+
+          {
+            echo "should_build=${should_build}"
+            echo "upstream_tag=${upstream_tag}"
+            echo "version=${version}"
+            echo "cuda_arch=${cuda_arch}"
+          } >> "$GITHUB_OUTPUT"
+          echo "upstream_tag=${upstream_tag} version=${version} should_build=${should_build}"
+
+  whisrs-build:
+    name: Build whisrs-${{ matrix.backend }}-bin
+    needs: whisrs-check
+    if: needs.whisrs-check.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        backend: [vulkan, cuda]
+    steps:
       - uses: actions/checkout@v4
 
-      # makepkg refuses to run as root, so the test runs as an unprivileged user.
-      # AUTO_AUR_REQUIRE_MAKEPKG makes a missing tool a failure rather than a
-      # skip, so this job cannot pass without actually comparing the two. It and
-      # the Go binary path are set explicitly inside the su invocation, because su
-      # resets the environment: inheriting them would silently revert the check
-      # to a skip, and go lives outside the default PATH on Arch.
-      - name: Verify .SRCINFO against makepkg
+      - name: Free disk space for CUDA toolchain
+        if: matrix.backend == 'cuda'
         run: |
-          useradd -m runner
-          chown -R runner:runner .
-          gobin=$(command -v go)
-          # HOME and GOCACHE are set explicitly: su keeps root's HOME, and Go
-          # refuses to use a build cache it cannot own.
-          su runner -c "cd '$GITHUB_WORKSPACE' && \
-            HOME=/home/runner GOCACHE=/home/runner/.cache/go-build \
-            AUTO_AUR_REQUIRE_MAKEPKG=1 '$gobin' test ./repo/... -run TestSrcinfoMatchesMakepkg -v"
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /usr/local/.ghcup
+          df -h /
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/cargo-cache
+          key: whisrs-cargo-${{ matrix.backend }}-${{ needs.whisrs-check.outputs.upstream_tag }}
+          restore-keys: |
+            whisrs-cargo-${{ matrix.backend }}-
+
+      - name: Build .pkg.tar.zst in Arch container
+        env:
+          BACKEND: ${{ matrix.backend }}
+          UPSTREAM_TAG: ${{ needs.whisrs-check.outputs.upstream_tag }}
+          CUDA_ARCH: ${{ needs.whisrs-check.outputs.cuda_arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/cargo-cache" "${RUNNER_TEMP}/dist"
+          docker run --rm \
+            -e BACKEND="${BACKEND}" \
+            -e UPSTREAM_TAG="${UPSTREAM_TAG}" \
+            -e CUDA_ARCH="${CUDA_ARCH}" \
+            -e OUT_DIR="/dist" \
+            -e CARGO_HOME_MOUNT="/cargo-cache" \
+            -v "${GITHUB_WORKSPACE}:/work:ro" \
+            -v "${RUNNER_TEMP}/dist:/dist" \
+            -v "${RUNNER_TEMP}/cargo-cache:/cargo-cache" \
+            archlinux:base-devel \
+            bash /work/scripts/build-whisrs.sh
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: whisrs-${{ matrix.backend }}-bin
+          path: ${{ runner.temp }}/dist/*.pkg.tar.zst
+          if-no-files-found: error
+
+  whisrs-release:
+    name: Update rolling whisrs release
+    needs: [whisrs-check, whisrs-build]
+    if: needs.whisrs-check.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download built packages
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum whisrs-*-x86_64.pkg.tar.zst > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish rolling release (latest version only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          UPSTREAM_TAG: ${{ needs.whisrs-check.outputs.upstream_tag }}
+          VERSION: ${{ needs.whisrs-check.outputs.version }}
+          CUDA_ARCH: ${{ needs.whisrs-check.outputs.cuda_arch }}
+        run: |
+          set -euo pipefail
+          title="whisrs ${UPSTREAM_TAG}"
+          cat > notes.md <<EOF
+          Prebuilt Arch Linux packages for [y0sif/whisrs ${UPSTREAM_TAG}](https://github.com/y0sif/whisrs/releases/tag/${UPSTREAM_TAG}).
+
+          version: ${VERSION}
+
+          - \`whisrs-vulkan-bin\` (Vulkan)
+          - \`whisrs-cuda-bin\` (NVIDIA CUDA, \`CMAKE_CUDA_ARCHITECTURES=${CUDA_ARCH}\`)
+
+          Each \`.pkg.tar.zst\` can be installed directly with \`pacman -U\`, or via AUR (\`whisrs-vulkan-bin\` / \`whisrs-cuda-bin\`).
+          EOF
+
+          if gh release view whisrs --repo "$REPO" >/dev/null 2>&1; then
+            # Upload new assets before pruning old ones so the release is never empty.
+            gh release upload whisrs artifacts/* --repo "$REPO" --clobber
+            gh release edit whisrs --repo "$REPO" --draft=false --title "$title" --notes-file notes.md
+
+            existing="$(gh release view whisrs --repo "$REPO" --json assets --jq '.assets[].name')"
+            while IFS= read -r name; do
+              [ -z "$name" ] && continue
+              if [ ! -f "artifacts/${name}" ]; then
+                echo "removing stale asset: ${name}"
+                gh release delete-asset whisrs "$name" --repo "$REPO" --yes
+              fi
+            done <<<"$existing"
+          else
+            gh release create whisrs --repo "$REPO" --target main --draft --title "$title" --notes-file notes.md
+            gh release upload whisrs artifacts/* --repo "$REPO" --clobber
+            gh release edit whisrs --repo "$REPO" --draft=false
+          fi
 
   build:
     name: Auto AUR
+    needs: [whisrs-check, whisrs-release]
+    if: always() && !cancelled()
     runs-on: ubuntu-latest
-    # One run per upstream at a time: two dispatches for the same repository
-    # would race on the same AUR checkout and both try to push.
-    concurrency:
-      group: auto-aur-${{ github.event.client_payload.source || 'all' }}
-      cancel-in-progress: false
+    container: archlinux:base-devel
 
     steps:
-      # The dispatch payload is attacker-controlled input, so it is only ever
-      # read through env vars (which the "run" script does not interpolate into
-      # its own source) and only ever selects from conf.json's enabled tasks.
+      - name: Install toolchain
+        run: |
+          pacman -Sy --noconfirm --needed go git openssh
+          go version
+
       - name: Resolve trigger
         id: trigger
         env:
           EVENT_NAME: ${{ github.event_name }}
           SOURCE: ${{ github.event.client_payload.source }}
-          # env only accepts scalars, and the payload sends tasks as an array
-          # ("A sequence was not expected"). join() flattens it; tasks is
-          # absent on push/schedule and on an empty dispatch, and the || keeps
-          # that a "" rather than something join() has to reject.
+          # env only accepts scalars, and the payload sends tasks as an array.
           TASKS: ${{ join(github.event.client_payload.tasks || '', ',') }}
           FORCE: ${{ github.event.client_payload.force }}
           FORCE_INPUT: ${{ inputs.force_update }}
         run: |
-          # Emit the CLI flags that narrow this run. A malformed payload fails
-          # this step alone, before any AUR checkout happens.
-          flags=()
+          from_event="false"
+          out_force="false"
           case "$EVENT_NAME" in
             repository_dispatch)
               if [ -n "$SOURCE" ] || [ -n "$TASKS" ]; then
-                flags+=(-from-event)
+                from_event="true"
               fi
-              [ "$FORCE" = "true" ] && flags+=(-force)
+              [ "$FORCE" = "true" ] && out_force="true"
               ;;
             workflow_dispatch)
-              [ "$FORCE_INPUT" = "true" ] && flags+=(-force)
+              [ "$FORCE_INPUT" = "true" ] && out_force="true"
               ;;
           esac
-          printf 'flags=%s\n' "${flags[*]:-}" >> "$GITHUB_OUTPUT"
-          printf 'auto-aur arguments: %s\n' "${flags[*]:-<none, run every task>}"
+          {
+            printf 'from_event=%s\n' "$from_event"
+            printf 'force=%s\n' "$out_force"
+          } >> "$GITHUB_OUTPUT"
+          printf 'trigger: from_event=%s force=%s\n' "$from_event" "$out_force"
 
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Configure Git User
-        run: |
-          git config --global user.name "rinne"
-          git config --global user.email "Rinne@users.noreply.github.com"
-
-      - name: Setup SSH Key for AUR
+      - name: Setup runner user and SSH for AUR
         env:
-          SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_KEY }} # 用于AUR认证的SSH私钥
+          SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_KEY }}
         run: |
-          mkdir -p ~/.ssh
-          echo "$SSH_PRIVATE_KEY" > ~/.ssh/aur_key
-          chmod 600 ~/.ssh/aur_key
+          set -euo pipefail
+          # makepkg --printsrcinfo refuses to run as root.
+          useradd -m runner
+          chown -R runner:runner "$GITHUB_WORKSPACE"
 
-          # 配置SSH连接到AUR
-          cat >> ~/.ssh/config <<EOF
+          runuser -u runner -- env HOME=/home/runner git config --global user.name "rinne"
+          runuser -u runner -- env HOME=/home/runner git config --global user.email "Rinne@users.noreply.github.com"
+
+          install -d -m 700 -o runner -g runner /home/runner/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > /home/runner/.ssh/aur_key
+          cat > /home/runner/.ssh/config <<'EOF'
           Host aur.archlinux.org
-            IdentityFile ~/.ssh/aur_key
+            IdentityFile /home/runner/.ssh/aur_key
             User aur
           EOF
+          ssh-keyscan aur.archlinux.org > /home/runner/.ssh/known_hosts
+          chown -R runner:runner /home/runner/.ssh
+          chmod 600 /home/runner/.ssh/aur_key /home/runner/.ssh/config
+          chmod 644 /home/runner/.ssh/known_hosts
 
-          # 测试SSH连接（可选）
-          ssh-keyscan aur.archlinux.org >> ~/.ssh/known_hosts
-          # ssh -T aur.archlinux.org
+          if [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -r "$GITHUB_EVENT_PATH" ]; then
+            install -m 644 "$GITHUB_EVENT_PATH" /tmp/github_event.json
+          fi
 
       - name: Setup tmate session
         uses: mxschmitt/action-tmate@v3
@@ -146,15 +304,35 @@ jobs:
         run: |
           rm -rf ./out/*/auto-aur.lock.json
 
-      - name: Update PKGBUILD
+      - name: Test and publish to AUR
         env:
-          # Optional: raises the GitHub API rate limit. The workflow succeeds
-          # without it, but unauthenticated quota is exhausted quickly.
           GH_TOKEN: ${{ secrets.GH_TOKEN || github.token }}
-          TRIGGER_FLAGS: ${{ steps.trigger.outputs.flags }}
+          TRIGGER_FROM_EVENT: ${{ steps.trigger.outputs.from_event }}
+          TRIGGER_FORCE: ${{ steps.trigger.outputs.force }}
         run: |
-          go build -trimpath -o "$RUNNER_TEMP/auto-aur" .
-          # TRIGGER_FLAGS comes from the previous step and holds only the flags
-          # this workflow chose, never payload text. Word splitting is intended.
-          # shellcheck disable=SC2086
-          "$RUNNER_TEMP/auto-aur" run -v $TRIGGER_FLAGS
+          set -euo pipefail
+          event_path=""
+          [ -r /tmp/github_event.json ] && event_path="/tmp/github_event.json"
+
+          runuser -u runner -- env \
+            HOME=/home/runner \
+            GOCACHE=/home/runner/.cache/go-build \
+            GOPATH=/home/runner/go \
+            AUTO_AUR_REQUIRE_MAKEPKG=1 \
+            go test ./...
+
+          runuser -u runner -- env \
+            HOME=/home/runner \
+            GOCACHE=/home/runner/.cache/go-build \
+            GOPATH=/home/runner/go \
+            go build -trimpath -o /tmp/auto-aur .
+
+          args=(run -v)
+          [ "$TRIGGER_FROM_EVENT" = "true" ] && args+=(-from-event)
+          [ "$TRIGGER_FORCE" = "true" ] && args+=(-force)
+
+          runuser -u runner -- env \
+            HOME=/home/runner \
+            GH_TOKEN="$GH_TOKEN" \
+            GITHUB_EVENT_PATH="$event_path" \
+            /tmp/auto-aur "${args[@]}"

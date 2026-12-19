@@ -280,39 +280,10 @@ func (g *Generator) Render(ctx repo.Context) (repo.Generated, error) {
 		Pkgver:   ver,
 		Pkgrel:   pkgrel,
 		PKGBUILD: src,
-		Srcinfo:  srcinfo(desc, ver, pkgrel, asset.Name, asset.URL, sum),
 		Fields:   pkgbuild.Parse(src),
 		// The fingerprint tracks the release itself, so a rebuilt asset for the
 		// same version still bumps pkgrel.
 		Fingerprint: ctx.Upstream.Fingerprint,
 		Note:        note,
 	}, nil
-}
-
-// srcinfo builds a .SRCINFO without makepkg, byte-identical to what
-// makepkg --printsrcinfo writes (checked by TestSrcinfoMatchesMakepkg).
-func srcinfo(desc, ver string, rel int, archive, url, sum string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "pkgbase = %s\n", pkgName)
-	fmt.Fprintf(&b, "\tpkgdesc = %s\n", desc)
-	fmt.Fprintf(&b, "\tpkgver = %s\n", ver)
-	fmt.Fprintf(&b, "\tpkgrel = %d\n", rel)
-	fmt.Fprintf(&b, "\turl = %s\n", pkgURL)
-	b.WriteString("\tarch = x86_64\n")
-	fmt.Fprintf(&b, "\tlicense = %s\n", licenseName)
-	fmt.Fprintf(&b, "\tmakedepends = %s\n", makedepends)
-	for _, d := range strings.Fields(depends) {
-		fmt.Fprintf(&b, "\tdepends = %s\n", d)
-	}
-	fmt.Fprintf(&b, "\tprovides = %s\n", virtualName)
-	fmt.Fprintf(&b, "\tconflicts = %s\n", virtualName)
-	fmt.Fprintf(&b, "\tnoextract = %s\n", archive)
-	for _, o := range binOptions {
-		fmt.Fprintf(&b, "\toptions = %s\n", o)
-	}
-	fmt.Fprintf(&b, "\tsource_x86_64 = %s::%s\n", archive, url)
-	fmt.Fprintf(&b, "\tsha256sums_x86_64 = %s\n", sum)
-	fmt.Fprintf(&b, "\n")
-	fmt.Fprintf(&b, "pkgname = %s\n", pkgName)
-	return b.String()
 }

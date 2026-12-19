@@ -83,6 +83,7 @@ type Deps struct {
 	Publish  Publisher
 	Checksum repo.Checksum
 	Digest   repo.Digest
+	Srcinfo  func(pkgbuild string) (string, error)
 	Log      func(format string, args ...any)
 }
 
@@ -293,6 +294,20 @@ func runTask(cfg *conf.Config, p conf.Package, opts Options, remote aur.Remote, 
 			return res
 		}
 		res.Reason = strings.Join(metadataDiff(filepath.Join(dir, "PKGBUILD"), genned.Fields), "; ")
+	}
+
+	if genned.Srcinfo == "" {
+		if deps.Srcinfo == nil {
+			res.Action, res.Err = "failed", fmt.Errorf("no .SRCINFO generator configured")
+			return res
+		}
+		srcinfo, serr := deps.Srcinfo(genned.PKGBUILD)
+		if serr != nil {
+			res.Action, res.Err = "failed", serr
+			return res
+		}
+		genned.Srcinfo = srcinfo
+		res.Upstream = genned
 	}
 
 	lockRec := fsx.LockFile{

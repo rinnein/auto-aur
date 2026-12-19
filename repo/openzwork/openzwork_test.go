@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rinnein/auto-aur/internal/pkgbuild"
 	"github.com/rinnein/auto-aur/repo"
 )
 
@@ -201,9 +202,6 @@ func TestDescriptionComesFromUpstream(t *testing.T) {
 	if !strings.Contains(gen.PKGBUILD, `pkgdesc="openzwork's about \$text"`) {
 		t.Errorf("PKGBUILD does not carry the About text:\n%s", gen.PKGBUILD)
 	}
-	if !strings.Contains(gen.Srcinfo, "\tpkgdesc = "+about+"\n") {
-		t.Errorf("SRCINFO does not carry the About text:\n%s", gen.Srcinfo)
-	}
 }
 
 func TestEmptyDescriptionFallsBack(t *testing.T) {
@@ -227,18 +225,37 @@ func TestPkgrelPassedThrough(t *testing.T) {
 	if gen.Pkgrel != 3 || !strings.Contains(gen.PKGBUILD, "pkgrel=3") {
 		t.Fatalf("pkgrel=%d:\n%s", gen.Pkgrel, gen.PKGBUILD)
 	}
-	if !strings.Contains(gen.Srcinfo, "\tpkgrel = 3\n") {
-		t.Fatalf("SRCINFO lacks pkgrel 3:\n%s", gen.Srcinfo)
-	}
 }
 
-func TestSrcinfoUsesArchSpecificSource(t *testing.T) {
-	gen, err := (&Generator{}).Render(repo.Context{Upstream: testUpstream(), Net: testNet()})
+func TestSrcinfoViaMakepkg(t *testing.T) {
+	required := os.Getenv("AUTO_AUR_REQUIRE_MAKEPKG") != ""
+	missing := func(why string) {
+		if required {
+			t.Fatalf("AUTO_AUR_REQUIRE_MAKEPKG is set but %s", why)
+		}
+		t.Skip(why)
+	}
+	if _, err := exec.LookPath("makepkg"); err != nil {
+		missing("makepkg is not installed")
+	}
+	if os.Geteuid() == 0 {
+		missing("makepkg refuses to run as root")
+	}
+
+	up := testUpstream()
+	up.Description = "openzwork's about $text"
+	gen, err := (&Generator{}).Render(repo.Context{Upstream: up, Net: testNet(), Pkgrel: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcinfo, err := pkgbuild.Srcinfo(gen.PKGBUILD)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
 		"pkgbase = openzwork-electron-bin\n",
+		"\tpkgdesc = openzwork's about $text\n",
+		"\tpkgrel = 3\n",
 		"\tarch = x86_64\n",
 		"\tlicense = GPL-3.0-only\n",
 		"\tmakedepends = asar\n",
@@ -251,15 +268,8 @@ func TestSrcinfoUsesArchSpecificSource(t *testing.T) {
 		"\tsha256sums_x86_64 = " + sumsSum + "\n",
 		"\npkgname = openzwork-electron-bin\n",
 	} {
-		if !strings.Contains(gen.Srcinfo, want) {
-			t.Errorf("missing %q in SRCINFO:\n%s", want, gen.Srcinfo)
-		}
-	}
-	// The PKGBUILD uses the arch-specific source arrays, so .SRCINFO must not
-	// declare the arch-independent ones.
-	for _, unwanted := range []string{"\tsource = ", "\tsha256sums = ", "' '"} {
-		if strings.Contains(gen.Srcinfo, unwanted) {
-			t.Errorf("unexpected %q in SRCINFO:\n%s", unwanted, gen.Srcinfo)
+		if !strings.Contains(srcinfo, want) {
+			t.Errorf("missing %q in .SRCINFO:\n%s", want, srcinfo)
 		}
 	}
 }

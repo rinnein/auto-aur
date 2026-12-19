@@ -54,6 +54,22 @@ paru -S your-szu-life-git # 直接装源码构建版
 `sha256` 优先读 release 附带的 **`SHA256SUMS`**，其次用 GitHub 记录的 digest，最后才下载现算。
 内置文档技能（docx/pdf/xlsx）依赖 `python-*` 系列，`nodejs` 供 npm 工具使用，两者都写成运行时依赖。
 
+### whisrs-vulkan-bin / whisrs-cuda-bin
+
+`repo/whisrs/` 为 [y0sif/whisrs](https://github.com/y0sif/whisrs) 提供 GPU 后端的预编译包（上游官方 `whisrs-bin` 仅提供 CPU 后端）：
+
+| 任务 | 包名 | 来源 |
+| --- | --- | --- |
+| `whisrs-vulkan-bin` | `whisrs-vulkan-bin` | 本仓库滚动 release `whisrs` 里的 `whisrs-vulkan-bin-*-x86_64.pkg.tar.zst` |
+| `whisrs-cuda-bin` | `whisrs-cuda-bin` | 本仓库滚动 release `whisrs` 里的 `whisrs-cuda-bin-*-x86_64.pkg.tar.zst` |
+
+预构建与 AUR 发布统一由 `.github/workflows/main.yml` 驱动：
+
+- 跟踪上游 `y0sif/whisrs` 最新 release，在 `archlinux:base-devel` 容器内用 `makepkg` 分别编译 Vulkan 与 CUDA 后端，保证与 Arch Linux 的库和 CUDA 版本 ABI 一致。
+- 本仓库为该包组只维护一个滚动 release（tag `whisrs`），每次升级覆盖新版本并清理旧版本资产，只保留最新版本。
+- 上传的 `.pkg.tar.zst` 是完整的 Arch 软件包，可直接用 `pacman -U` 安装；对应的 AUR 包原地下载该 `.pkg.tar.zst` 并用 `bsdtar` 解包重打包。
+- Release 更新完成后，同一 workflow 内的 `Auto AUR` job 直接发布两个独立 AUR 仓库，用户按需安装对应后端即可。
+
 许可证仅适用于脚本本身，不适用于生成的 AUR 包。
 
 ## 工作方式
@@ -61,8 +77,7 @@ paru -S your-szu-life-git # 直接装源码构建版
 对 `conf.json` 里每个启用的任务：
 
 1. 从 GitHub 读取上游：release（`latest` / 按 tag / 按关键字搜索）或分支最新提交（`-git` 包）。
-2. 渲染 `PKGBUILD` 并生成 `.SRCINFO`。生成器不依赖 makepkg；`TestSrcinfoMatchesMakepkg`
-   会用系统上的 makepkg 校验两者逐字节一致。
+2. 渲染 `PKGBUILD`，在 `archlinux:base-devel` 容器内直接调用 `makepkg --printsrcinfo` 生成 `.SRCINFO`，无需各包手写 `.SRCINFO` 拼装逻辑。
 3. 与已发布的 `auto-aur.lock.json` 和 `PKGBUILD` 对比；版本号和元数据都没变则跳过。
 4. 把改动推到 AUR 的对应包仓库；**如果 AUR 上还没有这个包，会自动创建**。
 
@@ -152,7 +167,9 @@ go build -o auto-aur .
   "packages": [
     { "task": "your-szu-life-bin" },
     { "task": "your-szu-life-git" },
-    { "task": "openzwork-electron-bin" }
+    { "task": "openzwork-electron-bin" },
+    { "task": "whisrs-vulkan-bin" },
+    { "task": "whisrs-cuda-bin" }
   ],
   "disabled": []
 }
@@ -226,12 +243,8 @@ func (g *Generator) Render(rel repo.Release, sum repo.Checksum) (repo.Generated,
         Pkgrel:   1,
         PKGBUILD: src,
         Fields:   pkgbuild.Parse(src), // 供“元数据变更也需重发”检测
-        Source:   "mypkg::https://example.com/mypkg.appimage",
-        SHA1:     digest,
     }, nil
 }
-
-func (g *Generator) Srcinfo(gen repo.Generated) string { /* 组装 .SRCINFO */ }
 ```
 
 然后在 `main.go` 里加一行 blank import：

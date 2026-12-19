@@ -135,7 +135,6 @@ package() {
 		Pkgver:      ver,
 		Pkgrel:      pkgrel,
 		PKGBUILD:    src,
-		Srcinfo:     srcinfo(pkgBin, desc, ver, pkgrel, []extraFields{{Key: "options", Values: binOptions}}, []string{asset.Name + "::" + debURL}, []string{sum}, "x86_64"),
 		Fields:      pkgbuild.Parse(src),
 		Fingerprint: ctx.Upstream.Fingerprint,
 		Note:        note,
@@ -251,14 +250,10 @@ package() {
 
 	src := b.String()
 	return repo.Generated{
-		Pkgname:  pkgGit,
-		Pkgver:   ver,
-		Pkgrel:   pkgrel,
-		PKGBUILD: src,
-		Srcinfo: srcinfo(pkgGit, desc, ver, pkgrel,
-			[]extraFields{{Key: "makedepends", Values: gitMakedepends}},
-			[]string{pkgGit + "::git+" + cnbRepoURL + ".git#branch=main"},
-			[]string{"SKIP"}, ""),
+		Pkgname:     pkgGit,
+		Pkgver:      ver,
+		Pkgrel:      pkgrel,
+		PKGBUILD:    src,
 		Fields:      pkgbuild.Parse(src),
 		Fingerprint: ctx.Upstream.Fingerprint,
 		Note:        note,
